@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+env/
+venv/
+
+# SQLite / Postgres config
+*.db
+*.sqlite3
+
+# Env & secrets
+.env
+serviceAccountKey.json
+
+# VSCode
+.vscode/
