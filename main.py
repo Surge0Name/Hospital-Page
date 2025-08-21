@@ -4,10 +4,12 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 from datetime import date, timedelta, datetime
+from sqlalchemy import func, and_, or_
 import models
 from database import SessionLocal, engine
 import firebase_admin
 from firebase_admin import auth
+from typing import Optional
 from jose import JWTError, jwt
 import secrets
 import requests
@@ -44,7 +46,7 @@ def get_db():
         db.close()
 
 # Dependency untuk mendapatkan current user
-def get_current_user(session_token: str = Cookie(None)):
+def get_current_user(session_token: Optional[str] = Cookie(None)):
     if not session_token:
         return None
     try:
@@ -189,7 +191,8 @@ async def add_patient(
 
 ):
     if not check_permission(current_user, "dokter"):
-        raise HTTPException(status_code=403, detail="Hanya dokter yang boleh menambah pasien")
+        response = RedirectResponse(url = '/dashboard?error=forbidden', status_code=303)
+        return response
 
     
     new_patient = models.Patient(
@@ -203,6 +206,76 @@ async def add_patient(
     db.add(new_patient)
     db.commit()
     return RedirectResponse(url='/', status_code=303)
+
+#rute dashboard
+@app.get('/dashboard', response_class=HTMLResponse)
+async def dashboard(
+    request:Request,
+    db: Session = Depends(get_db),
+    page: int = 1,
+    tanggal: Optional[str]=None,
+    nama: Optional[str]=None,
+    diagnosis: Optional[str] = None
+):  
+    session_token = request.cookies.get('session_token')
+    current_user = get_current_user(session_token)
+    if not current_user:
+        return RedirectResponse(url='/login')
+    
+    #setup pagination
+    per_page = 10
+    offset = (page -1) * per_page
+
+    #membangun filter querry
+    filters = []
+    if tanggal:
+        filters.append(models.Patient.tanggal_kunjungan == tanggal)
+    if nama:
+        filters.append(models.Patient.nama.ilike(f'%{nama}%'))
+    if diagnosis:
+        filters.append(models.Patient.diagnosis.ilike(f'%{diagnosis}%'))
+    
+    #Get filtered patients
+    query = db.query(models.Patient)
+    if filters:
+        query = query.filter(and_(*filters))
+    
+    total_patients = query.count()
+    patients = query.order_by(models.Patient.tanggal_kunjungan.desc())\
+                .offset(offset).limit(per_page).all()
+    
+    #calulate statistic
+    total_pasien = db.query(func.count(models.Patient.id)).scalar()
+
+    today = date.today()
+    pasien_hari_ini = db.query(func.count(models.Patient.id))\
+                        .filter(models.Patient.tanggal_kunjungan == today)\
+                        .scalar() or 0
+    
+    #diagonosis terbanyak
+    diagnosa_terbanyak = db.query(
+        models.Patient.diagnosis,
+        func.count(models.Patient.id).label('count')
+    ).group_by(models.Patient.diagnosis)\
+    .first()
+
+    diagnosa_terbanyak = diagnosa_terbanyak[0] if diagnosa_terbanyak else 'TIdak ada data'
+
+    #kalkulasi total page
+    total_pages = (total_patients + per_page - 1) // per_page
+
+    return templates.TemplateResponse('dashboard.html', {
+        'request': request,
+        'patients': patients,
+        'total_pasien': total_pasien,
+        'pasien_hari_ini': pasien_hari_ini,
+        'diagnosa_terbanyak': diagnosa_terbanyak,
+        'page': page,
+        'total_pages':total_pages,
+        'filter_tanggal':tanggal or "",
+        "filter_nama": nama or "",
+        'filter_diagnosa': diagnosis or ""
+    })
 
 @app.get('/edit-patient/{patient_id}', response_class = HTMLResponse)
 async def edit_patient_page(request: Request, patient_id: int, db: Session = Depends(get_db), current_user: str = Depends(get_current_user)):
